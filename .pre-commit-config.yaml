@@ -3,7 +3,7 @@ default_language_version:
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       - id: check-added-large-files
         args: [--maxkb=5000]
@@ -28,8 +28,6 @@ repos:
       - id: detect-private-key
       - id: end-of-file-fixer
       - id: fix-byte-order-marker
-      - id: fix-encoding-pragma
-        args: [--remove]
       - id: forbid-new-submodules
       - id: forbid-submodules
       - id: mixed-line-ending
@@ -38,23 +36,22 @@ repos:
       - id: trailing-whitespace
 
   - repo: https://github.com/rhysd/actionlint
-    rev: v1.7.6
+    rev: v1.7.12
     hooks:
       - id: actionlint
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.8.6
+    rev: v0.17.8
     hooks:
-      - id: ruff
-        types_or: [python, pyi, jupyter]
-        args: [--fix-only]
+      - id: ruff-check
+        args: [--fix]
 
   - repo: https://github.com/PyCQA/isort
-    rev: 5.13.2
+    rev: 10.0.0b4
     hooks:
       - id: isort
 
   - repo: https://github.com/psf/black-pre-commit-mirror
-    rev: 24.10.0
+    rev: 26.12.0
     hooks:
       - id: black

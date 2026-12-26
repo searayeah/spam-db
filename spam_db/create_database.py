@@ -1,57 +1,48 @@
 import argparse
-import os
 import re
-import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
 
 import pandas as pd
-from community_database_loader import get_database_size, load_from_file
+from community_database_loader import get_database_info, load_from_file
 from downloader import download_and_extract_zip
+from loguru import logger
+
+MAX_VOTES = 255  # Each vote count occupies one unsigned byte.
 
 
-def write_blocklists(df, output_csv, strict_min_negative):
-    """Write the YACB negative majority list and a stricter subset for SpamBlocker."""
-    output = Path(output_csv)
+def write_blocklists(
+    df: pd.DataFrame,
+    output: Path,
+    strict_min_negative: int,
+) -> tuple[int, int]:
     candidates = df[df["Number"].between(70_000_000_000, 79_999_999_999)]
-
-    # Collapse identical rows, then discard conflicting records before checking votes.
     candidates = candidates.drop_duplicates().drop_duplicates(subset="Number", keep=False)
+
     negative = candidates["Negative Ratings"]
-    spam = candidates[
-        negative > candidates["Positive Ratings"] + candidates["Neutral Ratings"]
-    ].sort_values("Number")
+    positive = candidates["Positive Ratings"]
+    neutral = candidates["Neutral Ratings"]
+
+    spam = candidates[negative > positive + neutral].sort_values("Number")
     strict = spam[spam["Negative Ratings"] >= strict_min_negative]
 
-    standard_path = output.with_name("spam.csv")
-    spam[["Number"]].to_csv(standard_path, index=False)
+    spam[["Number"]].to_csv(output.with_name("spam.csv"), index=False)
     strict[["Number"]].to_csv(output.with_name("spam_strict.csv"), index=False)
-    # Preserve the download URL used by the existing Fork workflow on the phone.
-    shutil.copyfile(standard_path, output.with_name(f"filtered_{output.name}"))
-    print(f"Spam numbers: {len(spam):,} standard, {len(strict):,} strict")
+    return len(spam), len(strict)
 
 
-def create_database(folder_path, output_csv, strict_min_negative=3):
+def create_database(folder: Path, output: Path, strict_min_negative: int = 3) -> str:
+    version, expected_count = get_database_info(folder / "data_slice_info.dat")
+    logger.info("Reading database version {} ({:,} records)", version, expected_count)
+
     all_data = []
+    for path in folder.iterdir():
+        if re.fullmatch(r"data_slice_[0-9]+\.dat", path.name):
+            all_data.extend(load_from_file(path, version))
 
-    for file_name in os.listdir(folder_path):
-        if re.match(r"^data_slice_\d+\.dat$", file_name):
-            file_path = os.path.join(folder_path, file_name)
-
-            numbers, pos_counts, neg_counts, neu_counts, unknowns, categories = (
-                load_from_file(file_path)
-            )
-
-            for i in range(len(numbers)):
-                all_data.append(
-                    [
-                        numbers[i],
-                        pos_counts[i],
-                        neg_counts[i],
-                        neu_counts[i],
-                        unknowns[i],
-                        categories[i],
-                    ],
-                )
+    if len(all_data) != expected_count:
+        raise ValueError(f"Expected {expected_count:,} records, got {len(all_data):,}")
 
     df = pd.DataFrame(
         all_data,
@@ -64,30 +55,45 @@ def create_database(folder_path, output_csv, strict_min_negative=3):
             "Category",
         ],
     )
-    info_path = os.path.join(folder_path, "data_slice_info.dat")
+    df.to_csv(output, index=False)
+    standard, strict = write_blocklists(df, output, strict_min_negative)
+    df.sample(min(20, len(df))).to_csv(
+        output.with_name(f"example_{output.name}"),
+        index=False,
+    )
+    logger.info("Wrote CSV files to {}", output.parent)
+    return (
+        f"Database version {version} ({expected_count:,} source records)\n\n"
+        f"- `spam.csv` — {standard:,} numbers\n"
+        f"- `spam_strict.csv` — {strict:,} numbers\n"
+    )
 
-    assert df.shape[0] == get_database_size(info_path)
 
-    df.to_csv(output_csv, index=False)
-    write_blocklists(df, output_csv, strict_min_negative)
-    output = Path(output_csv)
-    df.sample(20).to_csv(output.with_name(f"example_{output.name}"), index=False)
-
-    shutil.rmtree(folder_path)
-
-    print(f"The folder {folder_path} and its contents have been deleted.")
-
-
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("link")
-    parser.add_argument("folder_path")
+    parser.add_argument("folder_path", type=Path)
     parser.add_argument("output_csv", type=Path)
+    parser.add_argument("--release-notes", type=Path)
     parser.add_argument("--strict-min-negative", type=int, default=3, metavar="N")
     args = parser.parse_args()
-    if not 1 <= args.strict_min_negative <= 255:
+    if not 1 <= args.strict_min_negative <= MAX_VOTES:
         parser.error("--strict-min-negative must be between 1 and 255")
     if args.output_csv.name in {"spam.csv", "spam_strict.csv"}:
         parser.error("output_csv must be distinct from the blocklist filenames")
-    download_and_extract_zip(args.link, args.folder_path)
-    create_database(args.folder_path, args.output_csv, args.strict_min_negative)
+    args.folder_path.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.folder_path) as staging:
+        folder = Path(staging)
+        download_and_extract_zip(args.link, folder)
+        notes = create_database(folder, args.output_csv, args.strict_min_negative)
+        logger.info(notes)
+        if args.release_notes:
+            args.release_notes.write_text(notes, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, BadZipFile, RuntimeError) as exc:
+        logger.error("Database conversion failed: {}", exc)
+        raise SystemExit(1) from None

@@ -2,8 +2,11 @@ name: Release databases
 
 on:
   schedule:
-    - cron: "0 13 * * 1" # "At 13:00 on Monday."
+    - cron: "15 6 * * 1" # Monday at 09:15 in Istanbul
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -21,39 +24,31 @@ jobs:
           python-version-file: ".python-version"
 
       - name: Install the project
-        run: uv sync
+        run: uv sync --frozen
 
-      - name: Get fork db
-        run: uv run python spam_db/create_database.py ${{ secrets.FORK_SOURCE }} sia_fork fork.csv
-
-      - uses: sgpublic/delete-release-action@v1.2
-        with:
-          release-drop: true
-          release-keep-count: 0
-          release-drop-tag: true
-          pre-release-drop: true
-          pre-release-keep-count: -1
-          pre-release-drop-tag: true
-          draft-drop: true
-          draft-drop-count: -1
+      - name: Build blocklists
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set tag and release name
+          FORK_SOURCE: ${{ secrets.FORK_SOURCE }}
         run: |
-          current_date=$(date +'%Y-%m-%d')
-          echo "Current Date: $current_date"
-          echo "RELEASE_TAG=$current_date" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=$current_date" >> "$GITHUB_ENV"
+          uv run --no-sync python spam_db/create_database.py "$FORK_SOURCE" sia_fork fork.csv \
+            --release-notes "$RUNNER_TEMP/notes.md"
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: ${{ env.RELEASE_NAME }}
-          files: |
-            spam.csv
-            spam_strict.csv
-            filtered_fork.csv
-            example_fork.csv
-            fork.csv
+      - name: Publish both blocklists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          today=$(date -u +%F)
+          gh release create "$today-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
+            spam.csv spam_strict.csv --target "$GITHUB_SHA" --latest \
+            --title "$today" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Keep the three newest published releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release list --exclude-drafts --exclude-pre-releases \
+            --json tagName,publishedAt --jq 'sort_by(.publishedAt) | reverse | .[3:][].tagName' |
+          while read -r tag; do
+            gh release delete "$tag" --yes --cleanup-tag
+          done
