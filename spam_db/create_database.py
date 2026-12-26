@@ -1,14 +1,36 @@
+import argparse
 import os
 import re
 import shutil
-import sys
+from pathlib import Path
 
 import pandas as pd
 from community_database_loader import get_database_size, load_from_file
 from downloader import download_and_extract_zip
 
 
-def create_database(folder_path, output_csv):
+def write_blocklists(df, output_csv, strict_min_negative):
+    """Write the YACB negative majority list and a stricter subset for SpamBlocker."""
+    output = Path(output_csv)
+    candidates = df[df["Number"].between(70_000_000_000, 79_999_999_999)]
+
+    # Collapse identical rows, then discard conflicting records before checking votes.
+    candidates = candidates.drop_duplicates().drop_duplicates(subset="Number", keep=False)
+    negative = candidates["Negative Ratings"]
+    spam = candidates[
+        negative > candidates["Positive Ratings"] + candidates["Neutral Ratings"]
+    ].sort_values("Number")
+    strict = spam[spam["Negative Ratings"] >= strict_min_negative]
+
+    standard_path = output.with_name("spam.csv")
+    spam[["Number"]].to_csv(standard_path, index=False)
+    strict[["Number"]].to_csv(output.with_name("spam_strict.csv"), index=False)
+    # Preserve the download URL used by the existing Fork workflow on the phone.
+    shutil.copyfile(standard_path, output.with_name(f"filtered_{output.name}"))
+    print(f"Spam numbers: {len(spam):,} standard, {len(strict):,} strict")
+
+
+def create_database(folder_path, output_csv, strict_min_negative=3):
     all_data = []
 
     for file_name in os.listdir(folder_path):
@@ -47,12 +69,9 @@ def create_database(folder_path, output_csv):
     assert df.shape[0] == get_database_size(info_path)
 
     df.to_csv(output_csv, index=False)
-    df[
-        df["Number"].astype(str).str.startswith(("7", "8"))
-        & (df["Number"].astype(str).str.len() == 11)
-    ][["Number"]].to_csv(f"filtered_{output_csv}", index=False)
-    df.sample(20).to_csv(f"example_{output_csv}", index=False)
-    print(f"Data saved to {output_csv} and filtered_{output_csv}")
+    write_blocklists(df, output_csv, strict_min_negative)
+    output = Path(output_csv)
+    df.sample(20).to_csv(output.with_name(f"example_{output.name}"), index=False)
 
     shutil.rmtree(folder_path)
 
@@ -60,12 +79,15 @@ def create_database(folder_path, output_csv):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        print("Usage: python create_database.py <link> <folder_path> <output_csv>")
-        sys.exit(1)
-
-    link = sys.argv[1]
-    folder_path = sys.argv[2]
-    output_csv = sys.argv[3]
-    download_and_extract_zip(link, folder_path)
-    create_database(folder_path, output_csv)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("link")
+    parser.add_argument("folder_path")
+    parser.add_argument("output_csv", type=Path)
+    parser.add_argument("--strict-min-negative", type=int, default=3, metavar="N")
+    args = parser.parse_args()
+    if not 1 <= args.strict_min_negative <= 255:
+        parser.error("--strict-min-negative must be between 1 and 255")
+    if args.output_csv.name in {"spam.csv", "spam_strict.csv"}:
+        parser.error("output_csv must be distinct from the blocklist filenames")
+    download_and_extract_zip(args.link, args.folder_path)
+    create_database(args.folder_path, args.output_csv, args.strict_min_negative)

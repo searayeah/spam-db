@@ -23,9 +23,6 @@ jobs:
       - name: Install the project
         run: uv sync
 
-      - name: Get original db
-        run: uv run python spam_db/create_database.py ${{ secrets.ORIGINAL_SOURCE }} sia_orig original.csv
-
       - name: Get fork db
         run: uv run python spam_db/create_database.py ${{ secrets.FORK_SOURCE }} sia_fork fork.csv
 
@@ -55,9 +52,8 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_NAME }}
           files: |
-            filtered_original.csv
+            spam.csv
+            spam_strict.csv
             filtered_fork.csv
-            example_original.csv
             example_fork.csv
-            original.csv
             fork.csv
