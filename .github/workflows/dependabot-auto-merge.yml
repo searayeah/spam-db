@@ -10,8 +10,19 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     steps:
-      - name: Enable auto-merge for Dependabot PRs
-        run: gh pr merge --auto --squash --delete-branch "$PR_URL"
+      - name: Read Dependabot update details
+        id: metadata
+        uses: dependabot/fetch-metadata@v3
+
+      - name: Auto-merge Actions, pre-commit and Python minor or patch updates
+        if: >-
+          steps.metadata.outputs.package-ecosystem == 'github_actions' ||
+          steps.metadata.outputs.package-ecosystem == 'pre_commit' ||
+          (steps.metadata.outputs.package-ecosystem == 'uv' &&
+            (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+             steps.metadata.outputs.update-type == 'version-update:semver-patch'))
+        run: gh pr merge --auto --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"
         env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_URL: ${{github.event.pull_request.html_url}}
           GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
